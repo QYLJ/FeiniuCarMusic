@@ -1,30 +1,29 @@
 package com.feiniu.carmusic.ui;
 
-import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
-import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
-import android.content.Context;
 import android.widget.Button;
-import android.widget.EditText;
-import android.widget.TextView;
-import android.widget.LinearLayout;
 import android.widget.CheckBox;
-import android.app.AlertDialog;
-import android.content.DialogInterface;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import com.feiniu.carmusic.R;
+import com.feiniu.carmusic.data.AccountStore;
 import com.feiniu.carmusic.data.FnApiClient;
 import com.feiniu.carmusic.data.FnConnectResolver;
 import com.feiniu.carmusic.data.SessionStore;
-import com.feiniu.carmusic.data.AccountStore;
-import com.feiniu.carmusic.player.PlaybackService;
 import com.feiniu.carmusic.diagnostics.AppLog;
+import com.feiniu.carmusic.player.PlaybackService;
 import com.feiniu.carmusic.update.AppUpdater;
 
 import java.util.concurrent.ExecutorService;
@@ -36,10 +35,12 @@ public final class LoginActivity extends ThemeActivity {
     private EditText passwordInput;
     private TextView statusText;
     private Button loginButton;
+    private Button oauthButton;
     private FnApiClient api;
     private AccountStore accounts;
     private CheckBox remember;
     private LinearLayout savedAccounts;
+    private final NasOAuthDialog oauthDialog = new NasOAuthDialog();
     private boolean busy;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -60,6 +61,7 @@ public final class LoginActivity extends ThemeActivity {
         loginButton = (Button) findViewById(R.id.login_button);
         remember = (CheckBox) findViewById(R.id.remember_account);
         savedAccounts = (LinearLayout) findViewById(R.id.saved_accounts);
+        installOAuthButton();
 
         final View root = findViewById(R.id.login_root);
         root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
@@ -91,7 +93,7 @@ public final class LoginActivity extends ThemeActivity {
 
         serverInput.setText(session.getLoginAddress());
         usernameInput.setText(session.getUsername());
-        showStatus("支持 IP、域名和 FN ID（FN Connect）", false);
+        showStatus("支持 IP、域名和 FN ID；可使用音乐密码或飞牛 NAS 账号网页授权登录", false);
         loginButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View view) {
@@ -113,6 +115,26 @@ public final class LoginActivity extends ThemeActivity {
         else refreshAccounts();
     }
 
+    private void installOAuthButton() {
+        LinearLayout form = (LinearLayout) findViewById(R.id.login_form);
+        oauthButton = new Button(this);
+        oauthButton.setTag("oauth_login_button");
+        oauthButton.setText("NAS 账号网页授权登录");
+        oauthButton.setBackgroundResource(R.drawable.bg_button);
+        oauthButton.setTextColor(getResources().getColor(R.color.text_primary));
+        float density = getResources().getDisplayMetrics().density;
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.round(40 * density));
+        params.topMargin = Math.round(8 * density);
+        int loginIndex = form.indexOfChild(loginButton);
+        form.addView(oauthButton, loginIndex >= 0 ? loginIndex + 1 : form.getChildCount(), params);
+        oauthButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                attemptNasOAuthLogin();
+            }
+        });
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -132,25 +154,113 @@ public final class LoginActivity extends ThemeActivity {
         AppUpdater.resumePendingInstall(this, requestCode);
     }
 
+    private void setBusy(boolean active) {
+        busy = active;
+        loginButton.setEnabled(!active);
+        if (oauthButton != null) oauthButton.setEnabled(!active);
+    }
+
     private void attemptLogin() {
         final String server = serverInput.getText().toString().trim();
         final String username = usernameInput.getText().toString().trim();
         final String password = passwordInput.getText().toString();
         if (server.length() == 0 || username.length() == 0 || password.length() == 0) {
-            showStatus("请完整填写 NAS 地址或 FN ID、用户名和密码", true);
+            showStatus("请完整填写 NAS 地址或 FN ID、用户名和密码，或使用下方 NAS 账号网页授权登录", true);
             return;
         }
 
         login(server, username, password, remember.isChecked());
     }
 
+    private void attemptNasOAuthLogin() {
+        final String server = serverInput.getText().toString().trim();
+        if (server.length() == 0) {
+            showStatus("请先填写 NAS 地址或 FN ID，再点击 NAS 账号网页授权登录", true);
+            return;
+        }
+        if (busy || destroyed) return;
+        setBusy(true);
+        hideKeyboard();
+        AppLog.info("login.oauth_started", FnConnectResolver.looksLikeFnIdInput(server) ? "route=fn_connect" : "route=direct");
+        showStatus(FnConnectResolver.looksLikeFnIdInput(server)
+                ? "正在通过 FN Connect 获取网页授权入口…" : "正在获取飞牛 NAS 网页授权入口…", false);
+        executor.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    final FnApiClient.NasOAuthRequest oauth = api.prepareNasOAuth(server);
+                    if (destroyed) return;
+                    main.post(new Runnable() {
+                        @Override public void run() {
+                            if (destroyed) return;
+                            setBusy(false);
+                            showStatus("请在弹出的飞牛登录页完成授权", false);
+                            oauthDialog.show(LoginActivity.this, oauth, new NasOAuthDialog.Callback() {
+                                @Override public void onAuthorized(String code) {
+                                    completeNasOAuth(oauth, code);
+                                }
+                                @Override public void onError(String message) {
+                                    showStatus(message, true);
+                                }
+                            });
+                        }
+                    });
+                } catch (final Exception error) {
+                    AppLog.error("login.oauth_prepare_failed", error);
+                    main.post(new Runnable() {
+                        @Override public void run() {
+                            if (destroyed) return;
+                            setBusy(false);
+                            showStatus(error.getMessage() == null ? "无法打开网页授权登录" : error.getMessage(), true);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private void completeNasOAuth(final FnApiClient.NasOAuthRequest oauth, final String code) {
+        if (destroyed) return;
+        setBusy(true);
+        showStatus("已获得飞牛授权，正在建立音乐会话…", false);
+        executor.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    final FnApiClient.LoginResult result = api.authenticateWithOAuthCode(
+                            oauth.baseUrl, oauth.loginAddress, code);
+                    if (destroyed) return;
+                    AppLog.info("login.oauth_succeeded", "music session established");
+                    main.post(new Runnable() {
+                        @Override public void run() {
+                            if (destroyed) return;
+                            PlaybackService.resetForAccountSwitch(LoginActivity.this);
+                            api.session().saveLogin(result.baseUrl, result.token,
+                                    result.username, result.loginAddress);
+                            setBusy(false);
+                            passwordInput.setText("");
+                            showStatus("连接成功", false);
+                            openLibrary();
+                        }
+                    });
+                } catch (final Exception error) {
+                    AppLog.error("login.oauth_failed", error);
+                    main.post(new Runnable() {
+                        @Override public void run() {
+                            if (destroyed) return;
+                            setBusy(false);
+                            showStatus(error.getMessage() == null ? "NAS 网页授权登录失败" : error.getMessage(), true);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
     private void login(final String server, final String username, final String password, final boolean save) {
         if (busy || destroyed) return;
-        busy = true;
+        setBusy(true);
 
         hideKeyboard();
         AppLog.info("login.started", FnConnectResolver.looksLikeFnIdInput(server) ? "route=fn_connect" : "route=direct");
-        loginButton.setEnabled(false);
         showStatus(FnConnectResolver.looksLikeFnIdInput(server)
                 ? "正在通过 FN Connect 查找 NAS…" : "正在连接飞牛音乐服务…", false);
         executor.execute(new Runnable() {
@@ -170,9 +280,8 @@ public final class LoginActivity extends ThemeActivity {
                             if (destroyed) return;
                             PlaybackService.resetForAccountSwitch(LoginActivity.this);
                             api.session().saveLogin(result.baseUrl, result.token, result.username, result.loginAddress);
-                            busy = false;
+                            setBusy(false);
                             passwordInput.setText("");
-                            loginButton.setEnabled(true);
                             showStatus("连接成功", false);
                             if (!saved) Toast.makeText(LoginActivity.this, "登录成功，但本机账户加密保存暂不可用", Toast.LENGTH_LONG).show();
                             openLibrary();
@@ -184,8 +293,7 @@ public final class LoginActivity extends ThemeActivity {
                         @Override
                         public void run() {
                             if (destroyed) return;
-                            busy = false;
-                            loginButton.setEnabled(true);
+                            setBusy(false);
                             showStatus(error.getMessage() == null ? "登录失败" : error.getMessage(), true);
                         }
                     });
@@ -322,6 +430,7 @@ public final class LoginActivity extends ThemeActivity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        oauthDialog.dismiss();
         main.removeCallbacksAndMessages(null);
         executor.shutdownNow();
         super.onDestroy();

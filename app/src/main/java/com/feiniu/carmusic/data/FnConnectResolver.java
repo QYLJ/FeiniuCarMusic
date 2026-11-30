@@ -58,23 +58,45 @@ public final class FnConnectResolver {
 
     public static List<String> resolveCandidates(String input) throws ApiException {
         String fnId = normalizeFnId(input);
-        JSONObject data = lookup(fnId);
+        return extractCandidates(lookup(fnId));
+    }
+
+    static List<String> extractCandidates(JSONObject data) throws ApiException {
         LinkedHashSet<String> candidates = new LinkedHashSet<String>();
         JSONObject ports = data.optJSONObject("port");
-        int httpPort = ports == null ? 5666 : ports.optInt("httpPort", 5666);
-        int httpsPort = ports == null ? 5667 : ports.optInt("httpsPort", 5667);
+        int rawHttpPort = ports == null ? 5666 : ports.optInt("httpPort", 5666);
+        int rawHttpsPort = ports == null ? 5667 : ports.optInt("httpsPort", 5667);
+        int httpPort = validPort(rawHttpPort, 5666);
+        int httpsPort = validPort(rawHttpsPort, 5667);
+        boolean httpDisabled = ports != null && rawHttpPort <= 0 && rawHttpsPort > 0;
 
-        addPrivateIpv4(candidates, data.optJSONArray("ipv4"), httpPort);
-        addPrivateIpv6(candidates, data.optJSONArray("ipv6"), httpPort);
+        if (!httpDisabled) {
+            addPrivateIpv4(candidates, data.optJSONArray("ipv4"), "http", httpPort);
+            addPrivateIpv6(candidates, data.optJSONArray("ipv6"), "http", httpPort);
+        }
+        if (ports == null || rawHttpsPort > 0 || rawHttpPort <= 0) {
+            addPrivateIpv4(candidates, data.optJSONArray("ipv4"), "https", httpsPort);
+            addPrivateIpv6(candidates, data.optJSONArray("ipv6"), "https", httpsPort);
+        }
         addRelay(candidates, data.optJSONArray("fn"));
-        addSecureHosts(candidates, data.optJSONArray("ddns"), httpsPort);
-        addHttpHosts(candidates, data.optJSONArray("publicIpv4"), httpPort, false);
-        addHttpHosts(candidates, data.optJSONArray("publicIpv6"), httpPort, true);
+        addSecureHosts(candidates, data.optJSONArray("ddns"), httpsPort, httpDisabled ? -1 : httpPort);
+        if (!httpDisabled) {
+            addIpHosts(candidates, data.optJSONArray("publicIpv4"), "http", httpPort, false);
+            addIpHosts(candidates, data.optJSONArray("publicIpv6"), "http", httpPort, true);
+        }
+        if (ports == null || rawHttpsPort > 0 || rawHttpPort <= 0) {
+            addIpHosts(candidates, data.optJSONArray("publicIpv4"), "https", httpsPort, false);
+            addIpHosts(candidates, data.optJSONArray("publicIpv6"), "https", httpsPort, true);
+        }
 
         if (candidates.isEmpty()) {
             throw new ApiException("FN ID 已找到，但 FN Connect 没有返回可用线路");
         }
         return new ArrayList<String>(candidates);
+    }
+
+    private static int validPort(int port, int fallback) {
+        return port > 0 && port <= 65535 ? port : fallback;
     }
 
     private static JSONObject lookup(String fnId) throws ApiException {
@@ -163,21 +185,21 @@ public final class FnConnectResolver {
         }
     }
 
-    private static void addPrivateIpv4(LinkedHashSet<String> result, JSONArray values, int port) {
+    private static void addPrivateIpv4(LinkedHashSet<String> result, JSONArray values, String scheme, int port) {
         if (values == null) return;
         for (int i = 0; i < values.length(); i++) {
             String host = values.optString(i, "").trim();
-            if (isPrivateIpv4(host)) result.add("http://" + host + ":" + port);
+            if (isPrivateIpv4(host)) result.add(scheme + "://" + host + ":" + port);
         }
     }
 
-    private static void addPrivateIpv6(LinkedHashSet<String> result, JSONArray values, int port) {
+    private static void addPrivateIpv6(LinkedHashSet<String> result, JSONArray values, String scheme, int port) {
         if (values == null) return;
         for (int i = 0; i < values.length(); i++) {
             String host = values.optString(i, "").trim();
             String lower = host.toLowerCase(Locale.US);
             if (lower.startsWith("fc") || lower.startsWith("fd") || lower.startsWith("fe80:")) {
-                result.add("http://[" + host + "]:" + port);
+                result.add(scheme + "://[" + host + "]:" + port);
             }
         }
     }
@@ -190,23 +212,30 @@ public final class FnConnectResolver {
         }
     }
 
-    private static void addSecureHosts(LinkedHashSet<String> result, JSONArray values, int port) {
+    private static void addSecureHosts(LinkedHashSet<String> result, JSONArray values,
+                                       int httpsPort, int fallbackHttpPort) {
         if (values == null) return;
         for (int i = 0; i < values.length(); i++) {
             String host = cleanHost(values.optString(i, ""));
             if (host.length() == 0) continue;
-            result.add("https://" + host + (hasExplicitPort(host) ? "" : ":" + port));
+            if (hasExplicitPort(host)) {
+                result.add("https://" + host);
+                continue;
+            }
+            result.add("https://" + host + ":" + httpsPort);
+            if (httpsPort != 443) result.add("https://" + host);
+            if (fallbackHttpPort > 0) result.add("http://" + host + ":" + fallbackHttpPort);
         }
     }
 
-    private static void addHttpHosts(LinkedHashSet<String> result, JSONArray values, int port,
-                                     boolean ipv6) {
+    private static void addIpHosts(LinkedHashSet<String> result, JSONArray values,
+                                   String scheme, int port, boolean ipv6) {
         if (values == null) return;
         for (int i = 0; i < values.length(); i++) {
             String host = values.optString(i, "").trim();
             if (host.length() == 0) continue;
-            result.add(ipv6 ? "http://[" + host + "]:" + port
-                    : "http://" + host + ":" + port);
+            result.add(ipv6 ? scheme + "://[" + host + "]:" + port
+                    : scheme + "://" + host + ":" + port);
         }
     }
 
@@ -228,8 +257,9 @@ public final class FnConnectResolver {
     private static String cleanHost(String value) {
         String host = value == null ? "" : value.trim();
         host = host.replaceFirst("(?i)^https?://", "");
-        while (host.endsWith("/")) host = host.substring(0, host.length() - 1);
-        return host;
+        int slash = host.indexOf('/');
+        if (slash >= 0) host = host.substring(0, slash);
+        return host.trim();
     }
 
     private static boolean hasExplicitPort(String host) {

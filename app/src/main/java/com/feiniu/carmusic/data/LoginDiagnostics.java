@@ -13,7 +13,7 @@ public final class LoginDiagnostics {
 
     public static boolean isAuthenticationRejection(int code, String message) {
         String lower = message == null ? "" : message.toLowerCase(Locale.US);
-        return code == 120001 || lower.contains("unauthorized")
+        return code == 120001 || code == 99999 || lower.contains("unauthorized")
                 || lower.contains("invalid token") || lower.contains("invalid-token");
     }
 
@@ -21,7 +21,7 @@ public final class LoginDiagnostics {
         String detail = code != 0 ? "错误码 " + code : "HTTP " + httpStatus;
         if (httpStatus == 401 || isAuthenticationRejection(code, message)) {
             return "已连接音乐服务，但登录鉴权被拒绝（" + detail
-                    + "）。请使用飞牛音乐密码登录对应的音乐账号密码。若平时使用 NAS 网页授权，请先确认音乐端已设置可用的密码账号";
+                    + "）。请使用飞牛音乐密码登录对应的音乐账号密码，或点击下方“NAS 账号网页授权登录”使用飞牛系统账号登录";
         }
         if (httpStatus == 403) {
             return "服务器拒绝登录访问（HTTP 403），请检查账号的音乐应用权限或远程访问限制";

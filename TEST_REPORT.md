@@ -1,5 +1,13 @@
 # 飞牛车载音乐测试报告
 
+## 0.3.21-login-auth 更新包（2026-11-30）
+
+执行 `testDebugUnitTest assembleDebug lintDebug`，267 项测试中 264 项通过，3 项可选联网测试跳过。Lint 为 0 个错误、137 个警告。登录测试使用模拟 NAS，覆盖密码和网页授权登录、签名、会话失效、缓存隔离、中继 Cookie、端口回退和跳转提示。
+
+从 AList 访客入口下载实际分发的 0.3.20（27），核对其线上清单后，用 `prepare-update.ps1 -PreviousApk` 验证同包名、同签名和版本递增。Android 4.0.4（API 15）模拟器先安装旧版，再覆盖安装 0.3.21（28），系统确认成功，并可启动应用。新版最低 API 14，v1 和 v2 签名验证通过。
+
+新版 APK 为 `FeiniuCarMusic-0.3.21-login-auth-28.apk`，4,105,369 字节，SHA-256 为 `CA70B44C3BF0F415F285C47134454F54EA2DA7AF1F95FED1B04FC8D34315AD15`。
+
 ## 0.3.20-login-fixes 更新包（2026-11-25）
 
 完整运行 `testDebugUnitTest assembleDebug lintDebug`。261 项测试中 258 项通过，3 项可选联网测试跳过，Lint 0 错误、134 项警告。

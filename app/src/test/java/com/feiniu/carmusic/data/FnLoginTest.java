@@ -18,12 +18,16 @@ import org.robolectric.annotation.ConscryptMode;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.CookieManager;
+import java.net.CookiePolicy;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -210,10 +214,115 @@ public class FnLoginTest {
 
     @Test public void relayDetectionRequiresHttpsAndOfficialDomainBoundary() throws Exception {
         assertEquals("https://fnos.net/", FnRelaySession.directoryReferer(new URL("https://myfnid.fnos.net:443/music/")));
+        assertEquals("https://fnos.net/myfnid/music/",
+                FnRelaySession.directoryReferer(new URL("https://relay01.fnos.net:443/music/"), "myfnid"));
         assertEquals("https://5ddd.com/", FnRelaySession.directoryReferer(new URL("https://myfnid.5ddd.com/music/")));
         assertEquals("", FnRelaySession.directoryReferer(new URL("http://myfnid.fnos.net/music/")));
         assertEquals("", FnRelaySession.directoryReferer(new URL("https://myfnid.fnos.net.other.example/music/")));
         assertEquals("", FnRelaySession.directoryReferer(new URL("https://192.168.1.1/music/")));
+    }
+
+    @Test public void relayCookieNormalizerRetainsRfc6265ParentDomainCookies() throws Exception {
+        URL relayUrl = new URL("https://relay01.fnos.net/music/");
+        Map<String, List<String>> raw = new HashMap<String, List<String>>();
+        raw.put("Set-Cookie", Collections.singletonList("mode=relay; Domain=fnos.net; Path=/; HttpOnly"));
+        CookieManager manager = new CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER);
+        manager.put(relayUrl.toURI(), FnRelaySession.normalizeSetCookieDomains(relayUrl, raw));
+        Map<String, List<String>> loaded = manager.get(
+                new URL("https://relay01.fnos.net/music/api/v1/sys/config").toURI(),
+                new HashMap<String, List<String>>());
+        assertEquals(Collections.singletonList("mode=relay"), loaded.get("Cookie"));
+    }
+
+    @Test public void authxSignaturesMatchOfficialMusicWebVectorsAndAttachToRequests() throws Exception {
+        assertEquals(
+                "nonce=123456&timestamp=1700000000000&sign=2f1a1949508596a507ff2d8573e19005",
+                FnMusicAuthx.sign("GET", "/music/api/v1/track/list",
+                        FnMusicAuthx.parseRawQuery("sort=createdAt%2Cdesc&size=12&page=1"),
+                        null, "123456", "1700000000000"));
+        assertEquals(
+                "nonce=123456&timestamp=1700000000000&sign=563ded6de14100a640b16eb46e5d646e",
+                FnMusicAuthx.sign("POST", "/music/api/v1/user/password-login",
+                        Collections.<String[]>emptyList(),
+                        "{\"username\":\"user\",\"password\":\"hash\",\"deviceId\":\"device\"}",
+                        "123456", "1700000000000"));
+
+        AtomicReference<String> loginAuthx = new AtomicReference<String>();
+        AtomicReference<String> listAuthx = new AtomicReference<String>();
+        AtomicReference<String> listContentType = new AtomicReference<String>();
+        routes.put("/music/api/v1/user/password-login", request -> {
+            loginAuthx.set(request.getHeader("authx"));
+            return response(200, "{\"code\":0,\"data\":{\"userToken\":\"tok+1/2=\"}}");
+        });
+        routes.put("/music/api/v1/track/list", request -> {
+            listAuthx.set(request.getHeader("authx"));
+            listContentType.set(request.getHeader("Content-Type"));
+            assertEquals("music-token=tok%2B1%2F2%3D", request.getHeader("Cookie"));
+            return response(200, "{\"code\":0,\"data\":{\"total\":0,\"list\":[]}}");
+        });
+        api.login(origin, "alice", "secret");
+        api.getTracks(1, 20, "");
+        assertNotNull(loginAuthx.get());
+        assertTrue(loginAuthx.get().matches("nonce=\\d{6}&timestamp=\\d+&sign=[0-9a-f]{32}"));
+        assertNotNull(listAuthx.get());
+        assertTrue(listAuthx.get().matches("nonce=\\d{6}&timestamp=\\d+&sign=[0-9a-f]{32}"));
+        assertNull(listContentType.get());
+    }
+
+    @Test public void businessInvalidTokenOnHttp200ClearsExpiredSession() throws Exception {
+        api.session().saveLogin(origin, "expired-token", "test-user", origin);
+        respond("/music/api/v1/track/list", 200, "{\"code\":99999,\"msg\":\"INVALID TOKEN\",\"data\":null}");
+        try {
+            api.getTracks(1, 20, "");
+            fail("business invalid-token response should invalidate session");
+        } catch (ApiException error) {
+            assertEquals(401, error.getStatusCode());
+            assertFalse(api.session().hasSession());
+        }
+    }
+
+    @Test public void fnConnectDirectoryZeroPortsFallbackToValidPorts() throws Exception {
+        JSONObject payload = new JSONObject("{\"port\":{\"httpPort\":0,\"httpsPort\":0},"
+                + "\"ipv4\":[\"192.168.1.50\"],\"ddns\":[\"nas.example.com\"]}");
+        List<String> candidates = FnConnectResolver.extractCandidates(payload);
+        assertFalse(candidates.isEmpty());
+        for (String candidate : candidates) {
+            assertFalse("Candidate must not use port 0: " + candidate, candidate.endsWith(":0"));
+        }
+        assertTrue(candidates.contains("http://192.168.1.50:5666"));
+        assertTrue(candidates.contains("https://nas.example.com:5667"));
+    }
+
+    @Test public void nasOAuthPreparesAuthorizeUrlAndExchangesCodeForSession() throws Exception {
+        respond("/music/api/v1/sys/config", 200,
+                "{\"code\":0,\"msg\":\"\",\"data\":{\"nasOAuth\":{\"clientId\":\"EDDLUH2WLY\"}}}");
+        routes.put("/music/api/v1/user/auth-login", request -> {
+            try {
+                JSONObject body = new JSONObject(request.getBody().readUtf8());
+                assertEquals("oauth-code-123", body.getString("code"));
+                assertFalse(body.getString("deviceId").isEmpty());
+                return response(200, "{\"code\":0,\"data\":{\"userToken\":\"oauth-token\",\"user\":{\"name\":\"nas-admin\"}}}");
+            } catch (Exception e) {
+                return response(500, "{}");
+            }
+        });
+        FnApiClient.NasOAuthRequest oauth = api.prepareNasOAuth(origin);
+        assertTrue(oauth.authorizeUrl.startsWith(origin + "/signin?client_id=EDDLUH2WLY&redirect_uri="));
+        assertEquals("oauth-code-123",
+                FnApiClient.extractOAuthCode(oauth.callbackUrl, oauth.callbackUrl + "?code=oauth-code-123&state=ok"));
+        assertNull(FnApiClient.extractOAuthCode(oauth.callbackUrl, "https://evil.example/music/oauth/result?code=steal"));
+        FnApiClient.LoginResult result = api.authenticateWithOAuthCode(oauth.baseUrl, oauth.loginAddress, "oauth-code-123");
+        assertEquals("oauth-token", result.token);
+        assertEquals("nas-admin", result.username);
+    }
+
+    @Test public void unidentifiedOAuthAccountsUseSeparateCacheKeys() throws Exception {
+        respond("/music/api/v1/user/auth-login", 200, "{\"code\":0,\"data\":{\"userToken\":\"first\"}}");
+        String first = api.authenticateWithOAuthCode(origin, origin, "a").username;
+        respond("/music/api/v1/user/auth-login", 200, "{\"code\":0,\"data\":{\"userToken\":\"second\"}}");
+        String second = api.authenticateWithOAuthCode(origin, origin, "b").username;
+        assertNotEquals(first, second);
+        assertFalse(first.contains("first"));
     }
 
     @Test public void apiForbiddenDoesNotInvalidateValidSession() throws Exception {
