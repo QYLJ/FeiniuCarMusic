@@ -37,7 +37,7 @@ http://ikuai.qiuxiaoyu.top:5244/d/20T%E5%A4%A7%E7%A1%AC%E7%9B%98/QY_net/feiniu-u
 
 以前分发的 0.3.6 安装包更新地址为空，0.3.7 的默认路径是旧的单层目录。因此这些用户需要先手动安装一次本版 APK，后续即可通过当前新目录在应用内升级。
 
-本次构建沿用当前调试签名，并使用从 AList 下载的上一版 `0.3.20-login-fixes / versionCode 27` 的实际 APK 核对；旧包摘要与线上清单一致。对已经分发给用户的其它 APK，应使用那份实际旧包核对；同包名、同签名且更高的 `versionCode` 才能覆盖安装。不要在已有用户开始更新后临时更换签名密钥。
+0.3.22 沿用已发布版本的签名。用上一版 `0.3.21-login-auth / versionCode 28` 的实际 APK 核对，旧包 SHA-256 与 GitHub Release 和 AList 线上清单一致。对已经分发给用户的其它 APK，应使用那份实际旧包核对；同包名、同签名且更高的 `versionCode` 才能覆盖安装。不要在已有用户开始更新后临时更换签名密钥。
 
 ## 每次发布
 
@@ -57,15 +57,15 @@ http://ikuai.qiuxiaoyu.top:5244/d/20T%E5%A4%A7%E7%A1%AC%E7%9B%98/QY_net/feiniu-u
    ```powershell
    .\tools\prepare-update.ps1 `
        -Apk .\app\build\outputs\apk\debug\app-debug.apk `
-       -PreviousApk .\release\update-upload\FeiniuCarMusic-0.3.20-login-fixes-27.apk `
-       -ChangelogFile .\release\CHANGELOG-0.3.21.txt
+       -PreviousApk .\release\update-upload\FeiniuCarMusic-0.3.21-login-auth-28.apk `
+       -ChangelogFile .\release\CHANGELOG-0.3.22.txt
    ```
 
    脚本会从 APK 读取真实包名、版本和最低 Android 版本，验证 APK 签名及新旧包一致性，计算 SHA-256，然后生成：
 
    ```text
    release/update-upload/
-     FeiniuCarMusic-0.3.21-login-auth-28.apk
+     FeiniuCarMusic-0.3.22-access-code-29.apk
      update.json
    ```
 
@@ -78,12 +78,12 @@ http://ikuai.qiuxiaoyu.top:5244/d/20T%E5%A4%A7%E7%A1%AC%E7%9B%98/QY_net/feiniu-u
 
 ```json
 {
-  "versionCode": 28,
-  "versionName": "0.3.21-login-auth",
-  "apkUrl": "FeiniuCarMusic-0.3.21-login-auth-28.apk",
-  "sha256": "CA70B44C3BF0F415F285C47134454F54EA2DA7AF1F95FED1B04FC8D34315AD15",
+  "versionCode": 29,
+  "versionName": "0.3.22-access-code",
+  "apkUrl": "FeiniuCarMusic-0.3.22-access-code-29.apk",
+  "sha256": "313E0804F5FEC207B6404FB87D0CA3BBF8FC07B17D32A71FF18C7119F0F10049",
   "minSdk": 14,
-  "changelog": "1. 登录页新增“NAS 账号网页授权登录”。使用 fnOS 系统账号时，填入 NAS 地址或 FN ID 即可打开授权页。使用音乐独立账号时仍可用原来的用户名和密码登录。\n2. 修复部分飞牛音乐服务拒绝登录或曲库请求的问题，并修复登录凭证含特殊字符时的识别问题。\n3. 修复部分 FN Connect 中继线路丢失会话的问题，改进端口缺失和同主机 HTTP 跳转 HTTPS 时的线路识别。\n4. 音乐服务提示登录凭证已失效时会清理过期会话，可以重新登录。"
+  "changelog": "1. 登录页新增“飞牛访问码”。NAS 开启访问码后，填写访问码即可使用音乐密码或 NAS 网页授权登录。未开启时留空即可。\n2. 修复 FN ID 登录时把访问码验证页误报为“音乐线路均不可用”的问题。访问码验证失败后停止尝试，避免在多条线路上重复提交。\n3. 曲库、封面和播放可复用访问码验证结果。勾选加密保存音乐账号时，访问码也会随该账户保存。更换 NAS 地址时自动清空输入框里的旧访问码。"
 }
 ```
 

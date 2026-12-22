@@ -48,19 +48,24 @@ public final class AccountStore {
             JSONArray data = new JSONArray(new String(cipher.doFinal(Arrays.copyOfRange(envelope, 17, envelope.length - 32)), "UTF-8"));
             for (int i = 0; i < data.length(); i++) {
                 JSONObject row = data.getJSONObject(i);
-                accounts.add(new Account(row.getString("id"), row.getString("server"), row.getString("username"), row.getString("password")));
+                accounts.add(new Account(row.getString("id"), row.getString("server"), row.getString("username"),
+                        row.getString("password"), row.optString("accessCode", "")));
             }
             return accounts;
         }
     }
 
     public void save(String server, String username, String password) throws Exception {
+        save(server, username, password, "");
+    }
+
+    public void save(String server, String username, String password, String accessCode) throws Exception {
         synchronized (LOCK) {
             String id = id(server, username);
             List<Account> accounts = list();
             for (Iterator<Account> i = accounts.iterator(); i.hasNext();) if (i.next().id.equals(id)) i.remove();
             if (accounts.size() >= 20) throw new IOException("最多保存 20 个账户，请先删除不再使用的账户");
-            accounts.add(0, new Account(id, server, username, password));
+            accounts.add(0, new Account(id, server, username, password, accessCode));
             write(accounts);
         }
     }
@@ -84,7 +89,8 @@ public final class AccountStore {
     private void write(List<Account> accounts) throws Exception {
         JSONArray data = new JSONArray();
         for (Account account : accounts) data.put(new JSONObject().put("id", account.id).put("server", account.server)
-                .put("username", account.username).put("password", account.password));
+                .put("username", account.username).put("password", account.password)
+                .put("accessCode", account.accessCode));
         byte[] material = keys.material();
         byte[] iv = new byte[16]; new SecureRandom().nextBytes(iv);
         Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
@@ -132,10 +138,12 @@ public final class AccountStore {
 
     public static final class Account {
         public final String id, server, username;
-        private final String password;
-        Account(String id, String server, String username, String password) {
+        private final String password, accessCode;
+        Account(String id, String server, String username, String password, String accessCode) {
             this.id = id; this.server = server; this.username = username; this.password = password;
+            this.accessCode = accessCode;
         }
         public String password() { return password; }
+        public String accessCode() { return accessCode; }
     }
 }

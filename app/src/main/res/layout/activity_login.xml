@@ -96,6 +96,16 @@
             android:inputType="textUri" />
 
         <EditText
+            android:id="@+id/access_code_input"
+            style="@style/CarInput"
+            android:layout_width="match_parent"
+            android:layout_marginTop="8dp"
+            android:hint="@string/access_code_hint"
+            android:saveEnabled="false"
+            android:importantForAutofill="no"
+            android:inputType="textPassword" />
+
+        <EditText
             android:id="@+id/username_input"
             style="@style/CarInput"
             android:layout_width="match_parent"
@@ -133,7 +143,7 @@
             android:layout_height="wrap_content"
             android:minHeight="44dp"
             android:checked="true"
-            android:text="加密保存此账户，便于免密切换"
+            android:text="加密保存音乐账号、密码和访问码"
             android:textSize="13sp"
             android:textColor="@color/text_secondary" />
         <LinearLayout

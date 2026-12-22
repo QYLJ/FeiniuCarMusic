@@ -19,14 +19,18 @@ public class AccountStoreTest {
         store=TestAccountStores.create(context);
     }
     @Test public void savedPasswordsRoundTripAcrossRecreationWithoutPlaintextPreferences() throws Exception {
-        store.save("testnas","alice"," secret-with-spaces ");
+        store.save("testnas","alice"," secret-with-spaces ","device-access-code");
         store.save("anothernas","bob","second-secret");
         String disk=context.getSharedPreferences("saved_accounts",0).getString("encrypted","");
         assertFalse(disk.contains("alice")); assertFalse(disk.contains("secret"));
+        assertFalse(disk.contains("device-access-code"));
         AccountStore reloaded=TestAccountStores.create(context);
         assertEquals(2,reloaded.list().size());
         assertEquals(" secret-with-spaces ",reloaded.list().get(1).password());
+        assertEquals("device-access-code",reloaded.list().get(1).accessCode());
+        assertEquals("",reloaded.list().get(0).accessCode());
         store.save("testnas","alice","updated-password");
+        assertEquals("",store.list().get(0).accessCode());
         assertEquals(2,store.list().size()); assertEquals("updated-password",store.list().get(0).password());
     }
     @Test public void tamperingIsRejectedWithoutSilentlyDeletingAccounts() throws Exception {

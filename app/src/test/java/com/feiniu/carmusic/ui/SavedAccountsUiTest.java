@@ -25,6 +25,42 @@ import static org.robolectric.Shadows.shadowOf;
 @Config(sdk=28)
 @ConscryptMode(ConscryptMode.Mode.OFF)
 public class SavedAccountsUiTest {
+    @Test public void loginFormVerifiesAccessCodeAndClearsItWhenServerChanges() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        FnApiClient api = FnApiClient.get(context);
+        api.session().logout();
+        MockWebServer nas = new MockWebServer();
+        nas.start();
+        nas.enqueue(new MockResponse().addHeader("Set-Cookie", "grant=ok; Path=/; HttpOnly"));
+        nas.enqueue(new MockResponse().setBody("{\"code\":0,\"data\":{\"userToken\":\"accepted\"}}"));
+        ActivityController<LoginActivity> controller = Robolectric.buildActivity(LoginActivity.class).create();
+        try {
+            LoginActivity activity = controller.get();
+            EditText access = activity.findViewById(R.id.access_code_input);
+            assertFalse(access.isSaveEnabled());
+            access.setText("previous");
+            ((EditText) activity.findViewById(R.id.server_input)).setText(nas.url("/").toString());
+            assertEquals("", access.getText().toString());
+            access.setText("1234");
+            ((EditText) activity.findViewById(R.id.username_input)).setText("alice");
+            ((EditText) activity.findViewById(R.id.password_input)).setText("secret");
+            ((android.widget.CheckBox) activity.findViewById(R.id.remember_account)).setChecked(false);
+            activity.findViewById(R.id.login_button).performClick();
+            for (int i = 0; i < 300 && !api.session().hasSession(); i++) {
+                shadowOf(Looper.getMainLooper()).idle();
+                Thread.sleep(10);
+            }
+            assertEquals("accepted", api.session().getToken());
+            assertEquals(2, nas.getRequestCount());
+            assertEquals("/access_code_verify", nas.takeRequest().getPath());
+            assertEquals("grant=ok", nas.takeRequest().getHeader("Cookie"));
+            assertEquals("", access.getText().toString());
+        } finally {
+            controller.destroy();
+            nas.shutdown();
+        }
+    }
+
     @Test public void savedAccountClickAuthenticatesWithoutTypingAndClearsOldQueueBeforeActivating()throws Exception{
         Context context=RuntimeEnvironment.getApplication();
         context.getSharedPreferences("saved_accounts",0).edit().clear().commit();

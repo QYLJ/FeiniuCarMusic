@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
@@ -31,6 +33,7 @@ import java.util.concurrent.Executors;
 
 public final class LoginActivity extends ThemeActivity {
     private EditText serverInput;
+    private EditText accessCodeInput;
     private EditText usernameInput;
     private EditText passwordInput;
     private TextView statusText;
@@ -55,6 +58,7 @@ public final class LoginActivity extends ThemeActivity {
         SessionStore session = api.session();
 
         serverInput = (EditText) findViewById(R.id.server_input);
+        accessCodeInput = (EditText) findViewById(R.id.access_code_input);
         usernameInput = (EditText) findViewById(R.id.username_input);
         passwordInput = (EditText) findViewById(R.id.password_input);
         statusText = (TextView) findViewById(R.id.status_text);
@@ -75,7 +79,7 @@ public final class LoginActivity extends ThemeActivity {
                 UiAppearance.textSize((TextView) findViewById(R.id.login_heading), compact ? 24 : 34);
                 int formInset = Math.round((compact ? 12 : 26) * density);
                 findViewById(R.id.login_form).setPadding(formInset, formInset, formInset, formInset);
-                EditText[] fields = {serverInput, usernameInput, passwordInput};
+                EditText[] fields = {serverInput, accessCodeInput, usernameInput, passwordInput};
                 for (int i = 0; i < fields.length; i++) {
                     LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) fields[i].getLayoutParams();
                     params.height = Math.round(Math.max(compact ? 36 : 40,
@@ -92,6 +96,13 @@ public final class LoginActivity extends ThemeActivity {
         });
 
         serverInput.setText(session.getLoginAddress());
+        serverInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable text) {
+                accessCodeInput.setText("");
+            }
+        });
         usernameInput.setText(session.getUsername());
         showStatus("支持 IP、域名和 FN ID；可使用音乐密码或飞牛 NAS 账号网页授权登录", false);
         loginButton.setOnClickListener(new View.OnClickListener() {
@@ -169,11 +180,12 @@ public final class LoginActivity extends ThemeActivity {
             return;
         }
 
-        login(server, username, password, remember.isChecked());
+        login(server, username, password, accessCodeInput.getText().toString().trim(), remember.isChecked());
     }
 
     private void attemptNasOAuthLogin() {
         final String server = serverInput.getText().toString().trim();
+        final String accessCode = accessCodeInput.getText().toString().trim();
         if (server.length() == 0) {
             showStatus("请先填写 NAS 地址或 FN ID，再点击 NAS 账号网页授权登录", true);
             return;
@@ -187,7 +199,7 @@ public final class LoginActivity extends ThemeActivity {
         executor.execute(new Runnable() {
             @Override public void run() {
                 try {
-                    final FnApiClient.NasOAuthRequest oauth = api.prepareNasOAuth(server);
+                    final FnApiClient.NasOAuthRequest oauth = api.prepareNasOAuth(server, accessCode);
                     if (destroyed) return;
                     main.post(new Runnable() {
                         @Override public void run() {
@@ -225,17 +237,16 @@ public final class LoginActivity extends ThemeActivity {
         executor.execute(new Runnable() {
             @Override public void run() {
                 try {
-                    final FnApiClient.LoginResult result = api.authenticateWithOAuthCode(
-                            oauth.baseUrl, oauth.loginAddress, code);
+                    final FnApiClient.LoginResult result = api.authenticateWithOAuthCode(oauth, code);
                     if (destroyed) return;
                     AppLog.info("login.oauth_succeeded", "music session established");
                     main.post(new Runnable() {
                         @Override public void run() {
                             if (destroyed) return;
                             PlaybackService.resetForAccountSwitch(LoginActivity.this);
-                            api.session().saveLogin(result.baseUrl, result.token,
-                                    result.username, result.loginAddress);
+                            api.activate(result);
                             setBusy(false);
+                            accessCodeInput.setText("");
                             passwordInput.setText("");
                             showStatus("连接成功", false);
                             openLibrary();
@@ -255,7 +266,8 @@ public final class LoginActivity extends ThemeActivity {
         });
     }
 
-    private void login(final String server, final String username, final String password, final boolean save) {
+    private void login(final String server, final String username, final String password,
+                       final String accessCode, final boolean save) {
         if (busy || destroyed) return;
         setBusy(true);
 
@@ -267,10 +279,10 @@ public final class LoginActivity extends ThemeActivity {
             @Override
             public void run() {
                 try {
-                    final FnApiClient.LoginResult result = api.authenticate(server, username, password);
+                    final FnApiClient.LoginResult result = api.authenticate(server, username, password, accessCode);
                     if (destroyed) return;
                     boolean stored = true;
-                    if (save) try { accounts.save(result.loginAddress, result.username, password); }
+                    if (save) try { accounts.save(result.loginAddress, result.username, password, accessCode); }
                     catch (Exception unavailable) { stored = false; }
                     final boolean saved = stored;
                     AppLog.info("login.succeeded", "music session established");
@@ -279,8 +291,9 @@ public final class LoginActivity extends ThemeActivity {
                         public void run() {
                             if (destroyed) return;
                             PlaybackService.resetForAccountSwitch(LoginActivity.this);
-                            api.session().saveLogin(result.baseUrl, result.token, result.username, result.loginAddress);
+                            api.activate(result);
                             setBusy(false);
+                            accessCodeInput.setText("");
                             passwordInput.setText("");
                             showStatus("连接成功", false);
                             if (!saved) Toast.makeText(LoginActivity.this, "登录成功，但本机账户加密保存暂不可用", Toast.LENGTH_LONG).show();
@@ -323,7 +336,7 @@ public final class LoginActivity extends ThemeActivity {
                             add.setOnClickListener(new View.OnClickListener() {
                                 @Override public void onClick(View view) {
                                     if (busy) return;
-                                    usernameInput.setText(""); passwordInput.setText("");
+                                    usernameInput.setText(""); passwordInput.setText(""); accessCodeInput.setText("");
                                     remember.setChecked(true); usernameInput.requestFocus();
                                     showStatus("填写账户并登录，成功后保存到本机", false);
                                 }
@@ -342,7 +355,7 @@ public final class LoginActivity extends ThemeActivity {
                             reset.setOnClickListener(new View.OnClickListener() {
                                 @Override public void onClick(View view) {
                                     AudioSettingsDialogs.show(new AlertDialog.Builder(LoginActivity.this).setTitle("清除已保存账户")
-                                            .setMessage("删除本机保存的账号密码，之后需要重新添加。")
+                                    .setMessage("删除本机保存的账号、密码和访问码，之后需要重新添加。")
                                             .setPositiveButton("清除", new DialogInterface.OnClickListener() {
                                                 @Override public void onClick(DialogInterface dialog, int which) { accounts.clear(); refreshAccounts(); }
                                             }).setNegativeButton("取消", null));
@@ -367,7 +380,7 @@ public final class LoginActivity extends ThemeActivity {
                 if (busy) return;
                 if (api.session().hasSession() && account.username.equals(api.session().getUsername())
                         && account.server.equals(api.session().getLoginAddress())) { openLibrary(); return; }
-                login(account.server, account.username, account.password(), true);
+                login(account.server, account.username, account.password(), account.accessCode(), true);
             }
         });
         row.addView(select, new LinearLayout.LayoutParams(0, -2, 1));
@@ -377,7 +390,7 @@ public final class LoginActivity extends ThemeActivity {
             @Override public void onClick(View view) {
                 if (busy) return;
                 AudioSettingsDialogs.show(new AlertDialog.Builder(LoginActivity.this).setTitle("删除保存账户")
-                        .setMessage("删除本机保存的 " + account.username + " 的账号密码，不影响 NAS 上的账户。")
+                        .setMessage("删除本机保存的 " + account.username + " 的账号、密码和访问码，不影响 NAS 上的账户。")
                         .setPositiveButton("删除", new DialogInterface.OnClickListener() {
                             @Override public void onClick(DialogInterface dialog, int which) {
                                 if (destroyed || busy) return;

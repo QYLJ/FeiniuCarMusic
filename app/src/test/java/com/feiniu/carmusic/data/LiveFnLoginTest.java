@@ -27,7 +27,7 @@ public class LiveFnLoginTest {
         RuntimeEnvironment.getApplication().getSharedPreferences("fn_session", 0).edit().clear().commit();
         try {
             FnApiClient api = newClient();
-            api.login(server, username, password);
+            api.activate(api.authenticate(server, username, password, System.getenv("FEINIU_TEST_ACCESS_CODE")));
             assertTrue(api.session().hasSession());
             assertEquals(server, api.session().getLoginAddress());
             TrackPage first = api.getTracks(1, 2, "");

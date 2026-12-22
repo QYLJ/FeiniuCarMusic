@@ -65,6 +65,109 @@ public class FnLoginTest {
 
     @After public void tearDown() throws Exception { server.shutdown(); }
 
+    @Test public void fnIdProbeReportsAccessPageInsteadOfUnreachableRoutes() throws Exception {
+        respond("/dead/music/api/v1/sys/config", 502, "offline");
+        respond("/relay/music/api/v1/sys/config", 200, "<!doctype html><script>fetch('/access_code_verify')</script>");
+        try {
+            findRoute(origin + "/dead", origin + "/relay", origin + "/unused");
+            fail();
+        } catch (FnAccessCode.Required required) {
+            assertEquals(origin + "/relay", required.baseUrl);
+            assertTrue(required.getMessage().contains("访问码"));
+        }
+        assertEquals(2, server.getRequestCount());
+    }
+
+    @Test public void accessCodeIsSentOnlyToVerifierAndGrantSurvivesPlaybackAndRestart() throws Exception {
+        routes.put("/music/", request -> response(200, "<html>访问码</html>")
+                .addHeader("Set-Cookie", "mode=relay; Path=/"));
+        relaySession().bootstrap(new URL(origin + "/music/"), "https://fnos.net/");
+        server.takeRequest();
+        routes.put("/access_code_verify", request -> response(200, "")
+                .addHeader("Set-Cookie", "grant=abc==; Path=/; HttpOnly; Max-Age=3600")
+                .addHeader("Set-Cookie", "music-token=unexpected; Path=/"));
+        respond("/music/api/v1/user/password-login", 200, "{\"code\":0,\"data\":{\"userToken\":\"token\"}}");
+        respond("/music/api/v1/track/list", 200, "{\"code\":0,\"data\":{\"total\":0,\"list\":[]}}");
+        respond("/audio.ts", 200, "audio");
+        String code = "测试+123";
+        api.activate(api.authenticate(origin, "alice", "secret", code));
+        RecordedRequest verify = server.takeRequest();
+        assertEquals("GET", verify.getMethod());
+        assertEquals("/access_code_verify", verify.getPath());
+        assertEquals("web", verify.getHeader("X-Access-Source"));
+        assertEquals(java.util.Base64.getEncoder().encodeToString(code.getBytes(StandardCharsets.UTF_8)),
+                verify.getHeader("X-Access-Code"));
+        assertEquals("mode=relay", verify.getHeader("Cookie"));
+        assertEquals(0, verify.getBodySize());
+        RecordedRequest login = server.takeRequest();
+        assertNull(login.getHeader("X-Access-Code"));
+        assertFalse(login.getBody().readUtf8().contains(code));
+        assertEquals("mode=relay; grant=abc==", login.getHeader("Cookie"));
+        api.snapshot().getTracks(1, 1, "");
+        assertEquals("mode=relay; grant=abc==; music-token=token", server.takeRequest().getHeader("Cookie"));
+        Constructor<FnApiClient> constructor = FnApiClient.class.getDeclaredConstructor(android.content.Context.class);
+        constructor.setAccessible(true);
+        FnApiClient restarted = constructor.newInstance(RuntimeEnvironment.getApplication());
+        assertArrayEquals("audio".getBytes(StandardCharsets.UTF_8),
+                restarted.readMusicResource(origin + "/audio.ts", 32));
+        RecordedRequest audio = server.takeRequest();
+        assertEquals("grant=abc==; music-token=token", audio.getHeader("Cookie"));
+        assertNull(audio.getHeader("X-Access-Code"));
+        restarted.session().logout();
+        assertEquals("", restarted.session().accessCookie());
+    }
+
+    @Test public void accessFailuresNeverSendPasswordFollowRedirectsOrReplaceCurrentSession() throws Exception {
+        api.session().saveLogin(origin, "old", "alice", origin, "grant=old");
+        for (int status : new int[]{403, 404, 429, 302, 200}) {
+            routes.put("/access_code_verify", request -> response(status, "wrong-code")
+                    .addHeader("Location", origin + "/unexpected"));
+            try {
+                api.authenticate(origin, "bob", "password", "wrong-code");
+                fail();
+            } catch (ApiException expected) {
+                assertTrue(expected.getMessage().contains("访问码"));
+                assertFalse(expected.getMessage().contains("wrong-code"));
+            }
+            RecordedRequest request = server.takeRequest();
+            assertEquals("/access_code_verify", request.getPath());
+            assertNull(request.getHeader("Cookie"));
+            assertEquals("old", api.session().getToken());
+            assertEquals("grant=old", api.session().accessCookie());
+        }
+        assertEquals(5, server.getRequestCount());
+    }
+
+    @Test public void oauthUsesAccessGrantForWebViewExchangeAndUserLookup() throws Exception {
+        routes.put("/access_code_verify", request -> response(204, "")
+                .addHeader("Set-Cookie", "grant=oauth; Path=/; HttpOnly"));
+        respond("/music/api/v1/sys/config", 200,
+                "{\"code\":0,\"data\":{\"nasOAuth\":{\"clientId\":\"test\",\"url\":\"http://localhost:9999\"}}}");
+        respond("/music/api/v1/user/auth-login", 200, "{\"code\":0,\"data\":{\"userToken\":\"new\"}}");
+        respond("/music/api/v1/user/me", 200, "{\"code\":0,\"data\":{\"username\":\"alice\"}}");
+        FnApiClient.NasOAuthRequest oauth = api.prepareNasOAuth(origin, "device-code");
+        assertEquals("grant=oauth", oauth.relayCookies);
+        assertTrue(oauth.authorizeUrl.startsWith(origin + "/signin?"));
+        assertFalse(oauth.authorizeUrl.contains("device-code"));
+        api.activate(api.authenticateWithOAuthCode(oauth, "auth-code"));
+        assertEquals("alice", api.session().getUsername());
+        assertEquals("/access_code_verify", server.takeRequest().getPath());
+        assertEquals("grant=oauth", server.takeRequest().getHeader("Cookie"));
+        assertEquals("grant=oauth", server.takeRequest().getHeader("Cookie"));
+        assertEquals("grant=oauth; music-token=new", server.takeRequest().getHeader("Cookie"));
+        api.session().saveLogin(origin, "other", "bob", origin);
+        assertEquals("", api.session().accessCookie());
+    }
+
+    @Test public void renewedAccessChallengeExpiresOnlyTheAffectedSession() throws Exception {
+        api.session().saveLogin(origin, "token", "alice", origin, "grant=expired");
+        respond("/music/api/v1/track/list", 200, "<html>请输入访问码</html>");
+        try { api.getTracks(1, 1, ""); fail(); }
+        catch (ApiException expected) { assertTrue(expected.getMessage().contains("访问码")); }
+        assertFalse(api.session().hasSession());
+        assertEquals("", api.session().accessCookie());
+    }
+
     @Test public void protectedConfigStillSelectsReachableMusicRoute() throws Exception {
         respond("/bad/music/api/v1/sys/config", 200, "<html>FN Connect</html>");
         respond("/protected/music/api/v1/sys/config", 401,

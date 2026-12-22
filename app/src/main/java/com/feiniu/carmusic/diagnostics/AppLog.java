@@ -22,9 +22,9 @@ public final class AppLog {
     private static final long MAX_LOG_BYTES = 512L * 1024L;
     private static final int MAX_CRASH_BYTES = 96 * 1024;
     private static final Pattern KEY_VALUE_SECRET = Pattern.compile(
-            "(?i)(password|passwd|pwd|token|authorization|cookie|secret|session|sign)\\s*([:=])\\s*([^\\s,;&]+)");
+            "(?i)(password|passwd|pwd|token|authorization|cookie|secret|session|sign|access[-_]?code)\\s*([:=])\\s*([^\\s,;&]+)");
     private static final Pattern URL_SECRET = Pattern.compile(
-            "(?i)([?&](?:password|passwd|pwd|token|authorization|cookie|secret|session|sign)=)[^&\\s]+");
+            "(?i)([?&](?:password|passwd|pwd|token|authorization|cookie|secret|session|sign|access[-_]?code)=)[^&\\s]+");
     private static final Pattern BEARER = Pattern.compile("(?i)bearer\\s+[a-z0-9._~+\\-/=]+");
 
     private static File directory;

@@ -158,7 +158,8 @@ final class NasOAuthDialog {
             for (int i = 0; i < pairs.length; i++) {
                 String pair = pairs[i].trim();
                 if (pair.length() == 0 || pair.startsWith("music-token=")) continue;
-                manager.setCookie(oauth.relayOrigin, pair + "; Path=/; Secure");
+                String attributes = oauth.relayOrigin.startsWith("https://") ? "; Path=/; Secure" : "; Path=/";
+                manager.setCookie(oauth.relayOrigin, pair + attributes + "; HttpOnly");
             }
             if (Build.VERSION.SDK_INT < 21) CookieSyncManager.getInstance().sync();
         } catch (Throwable ignored) { }

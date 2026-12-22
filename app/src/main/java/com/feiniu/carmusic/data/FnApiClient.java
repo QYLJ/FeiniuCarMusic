@@ -32,6 +32,7 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -90,19 +91,27 @@ public final class FnApiClient {
     }
 
     public void login(String serverInput, String username, String password) throws Exception {
-        LoginResult result = authenticate(serverInput, username, password);
-        session.saveLogin(result.baseUrl, result.token, result.username, result.loginAddress);
+        activate(authenticate(serverInput, username, password));
+    }
+
+    public void activate(LoginResult result) {
+        session.saveLogin(result.baseUrl, result.token, result.username, result.loginAddress, result.accessCookie);
     }
 
     public LoginResult authenticate(String serverInput, String username, String password) throws Exception {
-        ResolvedTarget target = resolveLoginTarget(serverInput);
+        return authenticate(serverInput, username, password, "");
+    }
+
+    public LoginResult authenticate(String serverInput, String username, String password,
+                                    String accessCode) throws Exception {
+        ResolvedTarget target = resolveLoginTarget(serverInput, accessCode);
         JSONObject request = new JSONObject();
         request.put("username", username);
         request.put("password", sha256(password == null ? "" : password));
         request.put("deviceId", session.getDeviceId());
 
         Response response = executeOnce(target.baseUrl, "/user/password-login", "POST",
-                request.toString(), false, 15000, target.fnId);
+                request.toString(), false, 15000, target.fnId, target.accessCookie);
         JSONObject root = parseLoginRoot(response.body);
         int code = root.optInt("code", 0);
         if (code != 0) {
@@ -112,13 +121,17 @@ public final class FnApiClient {
         JSONObject data = root.optJSONObject("data");
         String token = data == null ? "" : data.optString("userToken", "");
         if (token.length() == 0) throw new ApiException("登录失败：服务器未返回 Token");
-        return new LoginResult(target.baseUrl, token, username, target.loginAddress);
+        return new LoginResult(target.baseUrl, token, username, target.loginAddress, target.accessCookie);
     }
 
     public NasOAuthRequest prepareNasOAuth(String serverInput) throws Exception {
-        ResolvedTarget target = resolveLoginTarget(serverInput);
+        return prepareNasOAuth(serverInput, "");
+    }
+
+    public NasOAuthRequest prepareNasOAuth(String serverInput, String accessCode) throws Exception {
+        ResolvedTarget target = resolveLoginTarget(serverInput, accessCode);
         Response response = executeOnce(target.baseUrl, "/sys/config", "GET",
-                null, false, 15000, target.fnId);
+                null, false, 15000, target.fnId, target.accessCookie);
         JSONObject root = parseRoot(response.body);
         ensureBusinessOk(root, "读取飞牛音乐配置失败");
         JSONObject data = root.optJSONObject("data");
@@ -130,7 +143,7 @@ public final class FnApiClient {
         URL base = new URL(target.baseUrl);
         String baseOrigin = originOf(base);
         String oauthOrigin = baseOrigin;
-        if (FnRelaySession.directoryReferer(base).isEmpty() && nasOAuth != null) {
+        if (target.accessCookie.isEmpty() && FnRelaySession.directoryReferer(base).isEmpty() && nasOAuth != null) {
             String configured = nasOAuth.optString("url", "").trim();
             if (configured.matches("(?i)^https?://.*")) {
                 try {
@@ -146,9 +159,8 @@ public final class FnApiClient {
         String authorizeUrl = oauthOrigin + "/signin?client_id=" + encodeQueryValue(clientId)
                 + "&redirect_uri=" + encodeQueryValue(callbackUrl)
                 + "&app_name=brand.music";
-        String relayCookies = relaySession.cookieHeader(new URL(target.baseUrl + "/music/"));
-        return new NasOAuthRequest(target.baseUrl, target.loginAddress, target.fnId,
-                authorizeUrl, callbackUrl, baseOrigin, relayCookies);
+        String cookies = gatewayCookies(new URL(target.baseUrl + "/music/"), target.accessCookie);
+        return new NasOAuthRequest(target, authorizeUrl, callbackUrl, baseOrigin, cookies);
     }
 
     public static String extractOAuthCode(String callbackUrl, String candidateUrl) {
@@ -177,6 +189,15 @@ public final class FnApiClient {
 
     public LoginResult authenticateWithOAuthCode(String baseUrl, String loginAddress,
                                                  String code) throws Exception {
+        return authenticateWithOAuthCode(baseUrl, loginAddress, code, "");
+    }
+
+    public LoginResult authenticateWithOAuthCode(NasOAuthRequest oauth, String code) throws Exception {
+        return authenticateWithOAuthCode(oauth.baseUrl, oauth.loginAddress, code, oauth.accessCookie);
+    }
+
+    private LoginResult authenticateWithOAuthCode(String baseUrl, String loginAddress,
+                                                  String code, String accessCookie) throws Exception {
         String cleanCode = code == null ? "" : code.trim();
         if (cleanCode.length() == 0) throw new ApiException("NAS 网页授权未返回有效授权码");
         String fnIdHint = "";
@@ -188,7 +209,7 @@ public final class FnApiClient {
         request.put("code", cleanCode);
         request.put("deviceId", session.getDeviceId());
         Response response = executeOnce(baseUrl, "/user/auth-login", "POST",
-                request.toString(), false, 15000, fnIdHint);
+                request.toString(), false, 15000, fnIdHint, accessCookie);
         JSONObject root = parseLoginRoot(response.body);
         int bizCode = root.optInt("code", 0);
         if (bizCode != 0) {
@@ -199,20 +220,20 @@ public final class FnApiClient {
         String token = data == null ? "" : data.optString("userToken", "");
         if (token.length() == 0) throw new ApiException("NAS 授权登录失败：服务器未返回 Token");
         String username = extractUsername(data == null ? null : data.optJSONObject("user"));
-        if (username.length() == 0) username = fetchUsernameWithToken(baseUrl, token, fnIdHint);
+        if (username.length() == 0) username = fetchUsernameWithToken(baseUrl, token, fnIdHint, accessCookie);
         // The account name also scopes cached music and lyrics. Keep unidentified sessions separate.
         if (username.length() == 0) username = "NAS用户-" + sha256(token).substring(0, 16);
         return new LoginResult(baseUrl, token, username,
-                loginAddress == null || loginAddress.length() == 0 ? baseUrl : loginAddress);
+                loginAddress == null || loginAddress.length() == 0 ? baseUrl : loginAddress, accessCookie);
     }
 
-    private String fetchUsernameWithToken(String baseUrl, String token, String fnIdHint) {
+    private String fetchUsernameWithToken(String baseUrl, String token, String fnIdHint, String accessCookie) {
         HttpURLConnection connection = null;
         try {
             URL url = new URL(baseUrl + API_PREFIX + "/user/me");
-            connection = openConnection(url, "GET", null, false, fnIdHint);
+            connection = openConnection(url, "GET", null, false, fnIdHint, accessCookie);
             connection.setInstanceFollowRedirects(false);
-            String cookies = relaySession.cookieHeader(url);
+            String cookies = gatewayCookies(url, accessCookie);
             String tokenCookie = "music-token=" + encodeCookieToken(token);
             cookies = cookies.length() > 0 ? cookies + "; " + tokenCookie : tokenCookie;
             connection.setRequestProperty("Cookie", cookies);
@@ -246,19 +267,47 @@ public final class FnApiClient {
         }
     }
 
-    private ResolvedTarget resolveLoginTarget(String serverInput) throws ApiException {
+    private ResolvedTarget resolveLoginTarget(String serverInput, String accessCode) throws ApiException {
         String loginAddress = serverInput == null ? "" : serverInput.trim();
-        if (FnConnectResolver.looksLikeFnIdInput(loginAddress)) {
-            String fnId = FnConnectResolver.normalizeFnId(loginAddress);
-            String baseUrl = findReachableFnIdRoute(routeLookup.resolve(fnId), fnId);
-            return new ResolvedTarget(baseUrl, fnId, fnId);
+        String code = accessCode == null ? "" : accessCode.trim();
+        String fnId = FnConnectResolver.looksLikeFnIdInput(loginAddress)
+                ? FnConnectResolver.normalizeFnId(loginAddress) : "";
+        String base;
+        try {
+            if (!fnId.isEmpty()) {
+                loginAddress = fnId;
+                List<String> candidates = routeLookup.resolve(fnId);
+                if (!code.isEmpty()) {
+                    // Never submit the access code to a guessed HTTP address on a car hotspot.
+                    List<String> secure = new ArrayList<String>();
+                    for (String candidate : candidates) {
+                        if (candidate.startsWith("https://")) secure.add(candidate);
+                    }
+                    if (secure.isEmpty()) throw new ApiException("FN ID 未返回 HTTPS 线路，请填写可信的 NAS 直连地址");
+                    candidates = secure;
+                }
+                base = findReachableFnIdRoute(candidates, fnId);
+            } else if (!code.isEmpty() && loginAddress.matches("[a-zA-Z0-9.-]+")
+                    && loginAddress.contains(".") && !loginAddress.matches("[0-9.]+")) {
+                // Avoid silently sending a code in cleartext when only a hostname was entered.
+                base = normalizeBaseUrl("https://" + loginAddress);
+            } else {
+                base = directLoginBase(loginAddress);
+            }
+        } catch (FnAccessCode.Required required) {
+            if (code.isEmpty()) throw required;
+            base = required.baseUrl;
         }
-        return new ResolvedTarget(directLoginBase(loginAddress), loginAddress, "");
+        // Verify once, outside the route retry loop. Only activate the grant after music login.
+        String cookie = code.isEmpty() ? "" : FnAccessCode.verify(base, fnId, code, relaySession);
+        if (!cookie.isEmpty() && !fnId.isEmpty()) probeMusicServer(base, fnId, 0, cookie);
+        return new ResolvedTarget(base, loginAddress, fnId, cookie);
     }
 
     private static final class ResolvedTarget {
-        final String baseUrl, loginAddress, fnId;
-        ResolvedTarget(String baseUrl, String loginAddress, String fnId) {
+        final String baseUrl, loginAddress, fnId, accessCookie;
+        ResolvedTarget(String baseUrl, String loginAddress, String fnId, String accessCookie) {
+            this.accessCookie = accessCookie;
             this.baseUrl = baseUrl;
             this.loginAddress = loginAddress;
             this.fnId = fnId;
@@ -267,11 +316,13 @@ public final class FnApiClient {
 
     public static final class NasOAuthRequest {
         public final String baseUrl, loginAddress, fnId, authorizeUrl, callbackUrl, relayOrigin, relayCookies;
-        NasOAuthRequest(String baseUrl, String loginAddress, String fnId,
-                        String authorizeUrl, String callbackUrl, String relayOrigin, String relayCookies) {
-            this.baseUrl = baseUrl;
-            this.loginAddress = loginAddress;
-            this.fnId = fnId;
+        private final String accessCookie;
+        NasOAuthRequest(ResolvedTarget target, String authorizeUrl, String callbackUrl,
+                        String relayOrigin, String relayCookies) {
+            this.baseUrl = target.baseUrl;
+            this.loginAddress = target.loginAddress;
+            this.fnId = target.fnId;
+            this.accessCookie = target.accessCookie;
             this.authorizeUrl = authorizeUrl;
             this.callbackUrl = callbackUrl;
             this.relayOrigin = relayOrigin;
@@ -281,7 +332,9 @@ public final class FnApiClient {
 
     public static final class LoginResult {
         public final String baseUrl, token, username, loginAddress;
-        LoginResult(String base, String token, String user, String address) {
+        private final String accessCookie;
+        LoginResult(String base, String token, String user, String address, String accessCookie) {
+            this.accessCookie = accessCookie;
             baseUrl = base; this.token = token; username = user; loginAddress = address;
         }
     }
@@ -296,6 +349,8 @@ public final class FnApiClient {
             if (isMobileNetwork() && isLocalAddress(candidate)) continue;
             try {
                 return probeMusicServer(candidate, fnId, 0);
+            } catch (FnAccessCode.Required required) {
+                throw required;
             } catch (ApiException error) {
                 String route = isLocalAddress(candidate) ? "内网" : "外网";
                 try { if (!FnRelaySession.directoryReferer(new URL(candidate)).isEmpty()) route = "FN 中继"; }
@@ -380,16 +435,21 @@ public final class FnApiClient {
     }
 
     private String probeMusicServer(String baseUrl, String fnId, int redirectDepth) throws ApiException {
+        return probeMusicServer(baseUrl, fnId, redirectDepth, "");
+    }
+
+    private String probeMusicServer(String baseUrl, String fnId, int redirectDepth,
+                                    String accessCookie) throws ApiException {
         HttpURLConnection connection = null;
         try {
             URL probeUrl = new URL(baseUrl + API_PREFIX + "/sys/config");
-            connection = openConnection(probeUrl, "GET", null, false, fnId);
+            connection = openConnection(probeUrl, "GET", null, false, fnId, accessCookie);
             connection.setInstanceFollowRedirects(false);
             boolean local = isLocalAddress(baseUrl);
             connection.setConnectTimeout(local ? 1800 : 7000);
             connection.setReadTimeout(local ? 2500 : 9000);
             int status = connection.getResponseCode();
-            if (status >= 300 && status < 400 && redirectDepth < 2) {
+            if (status >= 300 && status < 400 && redirectDepth < 2 && accessCookie.isEmpty()) {
                 String location = connection.getHeaderField("Location");
                 if (location != null) {
                     URL redirected = new URL(probeUrl, location);
@@ -407,6 +467,12 @@ public final class FnApiClient {
             InputStream stream = status >= 200 && status < 400
                     ? connection.getInputStream() : connection.getErrorStream();
             String body = stream == null ? "" : readText(stream);
+            boolean relayChallenge = !FnRelaySession.directoryReferer(probeUrl).isEmpty()
+                    && (status == 401 || status == 403) && body.trim().isEmpty();
+            if (relayChallenge || FnAccessCode.isChallenge(body)) {
+                if (accessCookie.isEmpty()) throw new FnAccessCode.Required(baseUrl);
+                throw new ApiException("访问码验证未生效，请检查访问码和 NAS 地址");
+            }
             JSONObject root = null;
             try { root = new JSONObject(body); } catch (Exception ignored) { }
             boolean musicEnvelope = root != null && root.has("code") && root.has("data")
@@ -960,9 +1026,13 @@ public final class FnApiClient {
         if (input.matches("\\d{1,3}(?:\\.\\d{1,3}){3}")) {
             try {
                 return probeMusicServer(base);
+            } catch (FnAccessCode.Required required) {
+                throw required;
             } catch (ApiException httpFailure) {
                 try {
                     return probeMusicServer("https://" + input + ":5667");
+                } catch (FnAccessCode.Required required) {
+                    throw required;
                 } catch (ApiException ignored) {
                     return base;
                 }
@@ -979,9 +1049,13 @@ public final class FnApiClient {
     String selectBareDomainRoute(String legacy, String secure) throws ApiException {
         try {
             return probeMusicServer(legacy);
+        } catch (FnAccessCode.Required required) {
+            throw required;
         } catch (ApiException legacyFailure) {
             try {
                 return probeMusicServer(secure);
+            } catch (FnAccessCode.Required required) {
+                throw required;
             } catch (ApiException secureFailure) {
                 // Some older music servers have password-login but no config endpoint.
                 if (legacyFailure.getStatusCode() == 404 && secureFailure.getCause() instanceof java.net.ConnectException)
@@ -1010,6 +1084,7 @@ public final class FnApiClient {
             }
             String path = uri.getRawPath().replaceFirst("/+$", "")
                     .replaceFirst("(?i)/music(?:/api/v1(?:/sys/config)?)?$", "");
+            if (path.startsWith("/c/")) throw new ApiException("请移除地址中的 /c/ 和访问码，将访问码单独填写");
             return scheme + "://" + host + (port < 0 ? "" : ":" + port) + path;
         } catch (java.net.URISyntaxException | java.net.MalformedURLException invalid) {
             throw new ApiException("NAS 地址格式不正确，请检查域名和端口");
@@ -1026,25 +1101,25 @@ public final class FnApiClient {
         if (auth && !session.isSnapshot()) return snapshot().execute(baseUrl, path, method, body, true, timeout);
         String base = auth ? currentMusicBase() : baseUrl;
         String fnId = activeFnIdHint();
-        try { return executeOnce(base, path, method, body, auth, timeout, fnId); }
+        try { return executeOnce(base, path, method, body, auth, timeout, fnId, ""); }
         catch (ApiException error) {
             // Reads may be replayed after a route change; never replay a write with an unknown outcome.
             if (auth && "GET".equals(method) && error.getCause() instanceof IOException && recoverRoute(base)) {
-                return executeOnce(session.getBaseUrl(), path, method, body, true, timeout, activeFnIdHint());
+                return executeOnce(session.getBaseUrl(), path, method, body, true, timeout, activeFnIdHint(), "");
             }
             throw error;
         }
     }
 
     private Response executeOnce(String baseUrl, String path, String method, String body,
-                                 boolean auth, int timeout, String fnIdHint)
+                                 boolean auth, int timeout, String fnIdHint, String accessCookie)
             throws Exception {
         if (baseUrl == null || baseUrl.length() == 0) throw new ApiException("尚未连接飞牛服务器");
         URL url = new URL(baseUrl + API_PREFIX + path);
         HttpURLConnection connection = null;
         boolean consumed = false;
         try {
-            connection = openConnection(url, method, body, auth, fnIdHint);
+            connection = openConnection(url, method, body, auth, fnIdHint, accessCookie);
             connection.setReadTimeout(timeout);
             connection.setConnectTimeout(Math.min(8000, timeout));
             // Do not send a password-login POST through an unexpected redirect to a web login/directory.
@@ -1065,6 +1140,11 @@ public final class FnApiClient {
                     ? connection.getInputStream() : connection.getErrorStream();
             String responseBody = stream == null ? "" : readText(stream);
             consumed = status >= 200 && status < 300;
+            if (FnAccessCode.isChallenge(responseBody)) {
+                if (auth) session.clearToken();
+                if (auth || !accessCookie.isEmpty()) throw new ApiException("访问码验证已失效，请重新填写访问码登录");
+                throw new FnAccessCode.Required(baseUrl);
+            }
             if (status == HttpURLConnection.HTTP_UNAUTHORIZED
                     || status == HttpURLConnection.HTTP_FORBIDDEN) {
                 if (auth) {
@@ -1115,11 +1195,27 @@ public final class FnApiClient {
     }
 
     private HttpURLConnection openConnection(URL url, String method, boolean auth) throws IOException {
-        return openConnection(url, method, null, auth, activeFnIdHint());
+        return openConnection(url, method, null, auth, activeFnIdHint(), "");
+    }
+
+    private String gatewayCookies(URL url, String accessCookie) throws IOException {
+        String routing = relaySession.cookieHeader(url);
+        if (routing.isEmpty()) return accessCookie;
+        return accessCookie.isEmpty() ? routing : routing + "; " + accessCookie;
     }
 
     private HttpURLConnection openConnection(URL url, String method, String body,
-                                             boolean auth, String fnIdHint) throws IOException {
+                                             boolean auth, String fnIdHint, String accessCookie) throws IOException {
+        String musicCookie = "";
+        if (auth) {
+            synchronized (session) {
+                if (!originOf(url).equals(originOf(new URL(session.getBaseUrl())))) {
+                    throw new IOException("音乐服务地址已变更，请重试");
+                }
+                accessCookie = session.accessCookie();
+                if (!session.getToken().isEmpty()) musicCookie = cookieHeader();
+            }
+        }
         relaySession.prepare(url, fnIdHint);
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
         TlsCompat.configure(connection);
@@ -1127,17 +1223,17 @@ public final class FnApiClient {
         connection.setReadTimeout(15000);
         connection.setRequestMethod(method);
         connection.setUseCaches(false);
-        connection.setInstanceFollowRedirects(true);
+        connection.setInstanceFollowRedirects(accessCookie.isEmpty());
         connection.setRequestProperty("Accept", "application/json");
         connection.setRequestProperty("User-Agent", "FeiniuCarMusic/0.3.6 Android");
         connection.setRequestProperty("authx", FnMusicAuthx.sign(url, method, body));
         if (body != null) {
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
         }
-        String cookies = relaySession.cookieHeader(url);
-        if (auth && session.getToken().length() > 0) {
+        String cookies = gatewayCookies(url, accessCookie);
+        if (!musicCookie.isEmpty()) {
             if (cookies.length() > 0) cookies += "; ";
-            cookies += cookieHeader();
+            cookies += musicCookie;
         }
         if (cookies.length() > 0) connection.setRequestProperty("Cookie", cookies);
         return connection;

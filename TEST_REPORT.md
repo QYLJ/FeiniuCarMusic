@@ -1,5 +1,13 @@
 # 飞牛车载音乐测试报告
 
+## 0.3.22-access-code 更新包（2026-12-23）
+
+执行 `testDebugUnitTest assembleDebug lintDebug`。274 项测试中 271 项通过，3 项可选联网测试跳过，0 项失败。Lint 为 0 个错误、137 个警告。模拟 NAS 测试覆盖 FN ID 的 HTTPS 线路、访问码被拒后停止提交、网页授权、账户切换和重启后播放。未使用真实 NAS 测试访问码。
+
+旧版 0.3.21（28）的 APK 摘要与 GitHub Release 和 AList 清单一致。`prepare-update.ps1 -PreviousApk` 确认新旧包名及签名相同、版本递增。Android 4.4.2（API 19）模拟器先装旧版，再覆盖安装 0.3.22（29），安装及启动成功。登录页的访问码输入框使用密码遮罩，音乐密码与 NAS 网页授权入口均可见。
+
+新版 APK 为 `FeiniuCarMusic-0.3.22-access-code-29.apk`，4,110,982 字节，最低 API 14，v1、v2 签名校验通过。SHA-256 为 `313E0804F5FEC207B6404FB87D0CA3BBF8FC07B17D32A71FF18C7119F0F10049`。
+
 ## 0.3.21-login-auth 更新包（2026-11-30）
 
 执行 `testDebugUnitTest assembleDebug lintDebug`，267 项测试中 264 项通过，3 项可选联网测试跳过。Lint 为 0 个错误、137 个警告。登录测试使用模拟 NAS，覆盖密码和网页授权登录、签名、会话失效、缓存隔离、中继 Cookie、端口回退和跳转提示。
